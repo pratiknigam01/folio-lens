@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Folio Lens · Portfolio analysis</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f7;color:#142937;font:15px/1.5 system-ui;font-variant-numeric:tabular-nums}
+main,header{max-width:1120px;margin:auto;padding:22px}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{font-size:21px;font-weight:750;letter-spacing:-.8px}b i{color:#007c68}
+button,.btn{font:600 14px system-ui;padding:10px 16px;border:1px solid #d5dee3;background:white;color:#173045;border-radius:9px;cursor:pointer;letter-spacing:0}
+button:hover,.btn:hover{border-color:#008376}.solid{background:#123a42;color:white}button:disabled{opacity:.5}
+article,dialog{background:white;border:1px solid #dfe5e9;border-radius:17px;padding:22px;min-width:0}dialog{width:min(95%,480px);color:inherit}dialog::backdrop{background:#0c213376}
+h1,h2,p{margin:0}h1{font-size:clamp(27px,4vw,39px);letter-spacing:-1.5px}h2{font-size:18px;letter-spacing:-.4px}
+small,.sub,footer{color:#546976;font-size:13px}section{display:grid;grid-template-columns:2fr 1fr;gap:16px;margin:16px 0}
+.stats{grid-template-columns:repeat(3,1fr)}.stats b{display:block;font-size:clamp(20px,2.5vw,29px);letter-spacing:-1px;margin:5px 0}
+.up{color:#00745a}.down{color:#b33839}.ink{background:#102e39;color:white}.ink small{color:#8de6cb}
+#score{font-size:44px;letter-spacing:-2px;margin:15px 0 0}.track{background:#436169;height:7px;border-radius:6px;margin:8px 0 17px;overflow:hidden}
+.track div{background:#78e1bf;height:100%}#note{color:#c9dce3;font-size:14px}
+table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:14px}td,th{text-align:right;padding:13px 9px;border-bottom:1px solid #edf0f2}th{color:#596e79;font-size:12px}td:first-child,th:first-child{text-align:left}
+textarea{width:100%;font:15px/1.7 monospace;padding:12px;border:1px solid #b7c8cd;border-radius:8px;margin:12px 0}
+#status{margin:9px 0;color:#78501b}svg{width:100%;display:block;margin:12px 0}footer{margin:16px 0}select{padding:6px;border:1px solid #dae3e6;border-radius:6px;background:white}
+@media(max-width:720px){section,.stats{grid-template-columns:1fr;gap:9px}main,header,article{padding:14px}.stats article{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}.stats b{margin:0}header{font-size:18px}}
+</style>
+<header><b><i>◩</i> Folio Lens</b><div class="row"><button id="demo">Demo</button><button class="solid" id="edit">Edit holdings</button></div></header>
+<main>
+<div class="row"><div><h1>Portfolio overview</h1><div class="sub" id="source"></div></div><button id="refresh">↻ Refresh prices</button></div>
+<div id="status" role="status"></div>
+<div id="results">
+<section class="stats" id="stats"></section>
+<section><article><div class="row"><h2>Value of today’s holdings</h2><select aria-label="Chart period" id="period"><option value="22">1 month</option><option value="66" selected>3 months</option><option value="250">1 year</option></select></div>
+<div class="sub" id="range"></div><div id="chart"></div><div class="row sub" id="dates"></div></article>
+<article class="ink"><small>✦ &nbsp; MACHINE LEARNING</small><h2>Unusual movement</h2><div id="score"></div><div class="track"><div id="meter"></div></div><p id="note"></p></article></section>
+<article><div class="row"><h2>Holdings</h2><small id="weight"></small></div><div style="overflow:auto"><table><thead><tr><th>Symbol</th><th>Shares</th><th>Avg. cost</th><th>Price</th><th>Value</th><th>Gain / loss</th><th>Weight</th></tr></thead><tbody id="rows"></tbody></table></div></article>
+</div>
+<footer>INR · Price returns only, excluding dividends, fees and taxes. Historical values assume constant quantities. Educational analysis only.</footer>
+<dialog id="editor"><h2>Portfolio input</h2><p>Enter one holding per line or load a CSV. Use symbol, quantity and average cost in rupees.</p>
+<textarea id="input" rows="7" aria-label="Holdings"></textarea>
+<input id="file" type="file" accept=".csv"><p class="sub">Use .NS for NSE or .BO for BSE. Only symbols go to Yahoo Finance. Holdings stay in this tab until reloaded. Save your CSV separately.</p>
+<p id="err" class="down" role="alert"></p><br><div class="row"><button id="cancel">Cancel</button><button class="solid" id="apply">Analyse holdings</button></div></dialog>
+</main>
+<script>
+const $=id=>document.getElementById(id)
+const money=x=>x.toLocaleString('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2})
+const pct=x=>(100*x).toFixed(2)+'%'
+const tone=x=>x<0?'down':'up'
+function parse(raw){
+ const lines=raw.trim().split(/\r?\n/).filter(x=>x.trim())
+ if(/^symbol,/i.test(lines[0]))lines.shift()
+ if(!lines.length||lines.length>25)throw Error('Enter 1–25 stocks.')
+ const seen=new Set()
+ return lines.map((line,i)=>{
+  let [s,q,c,...extra]=line.toUpperCase().split(',').map(x=>x.trim())
+  if(!/^[A-Z0-9][A-Z0-9&.\-]{0,24}\.(NS|BO)$/.test(s)||seen.has(s)||extra.length||![q,c].every(x=>/^\d+(\.\d+)?$/.test(x)&&+x>0&&+x<=1e10)||!Number.isInteger(+q))throw Error('Check row '+(i+1)+' for invalid or duplicate entries.')
+  seen.add(s)
+  return {s,q:+q,c:+c}
+ })
+}
+// Compare the newest return and five-session RMS movement with earlier sessions.
+function anomaly(values){
+ if(values.length<66)return null
+ const r=values.slice(1).map((v,i)=>v/values[i]-1)
+ const points=r.slice(4).map((x,i)=>[x,Math.sqrt(r.slice(i,i+5).reduce((s,y)=>s+y*y,0)/5)])
+ const latest=points.pop()
+ const scale=[0,1].map(j=>{
+  const mean=points.reduce((a,p)=>a+p[j],0)/points.length
+  return Math.sqrt(points.reduce((a,p)=>a+(p[j]-mean)**2,0)/points.length)||1
+ })
+ const distance=p=>points.filter(t=>t!==p).map(t=>Math.hypot(...t.map((x,j)=>(x-p[j])/scale[j]))).sort((a,b)=>a-b)[4]
+ const d=distance(latest)
+ return Math.round(100*points.filter(p=>distance(p)<d).length/points.length)
+}
+let portfolio,series=[],busy=false
+function draw(){
+ const a=series.slice(-Number($('period').value)),v=a.map(x=>x[1]),lo=Math.min(...v),hi=Math.max(...v)
+ const line=v.map((x,i)=>[600*i/(v.length-1),180-165*(x-lo)/(hi-lo||1)].join(',')).join(' ')
+ $('chart').innerHTML='<svg viewBox="0 0 600 190" role="img" aria-label="Portfolio value chart"><defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="#13ae90" stop-opacity=".27"/><stop offset="1" stop-color="#13ae90" stop-opacity="0"/></linearGradient></defs><path d="M0 15H600M0 70H600M0 125H600M0 180H600" stroke="#e9eff1"/><polygon fill="url(#g)" points="0,190 '+line+' 600,190"/><polyline fill="none" stroke="#00846e" stroke-width="3" stroke-linejoin="round" points="'+line+'"/></svg>'
+ $('range').textContent='Low '+money(lo)+'  ·  High '+money(hi)
+ $('dates').innerHTML='<span>'+a[0][0]+'</span><span>'+a.at(-1)[0]+'</span>'
+}
+function render(data,sample){
+ const days=Object.keys(data[0].p).filter(d=>data.every(x=>x.p[d])).sort()
+ if(days.length<2)throw Error('Too few shared dates. Check your symbols.')
+ series=days.map(d=>[d,data.reduce((a,x)=>a+x.q*x.p[d],0)])
+ const [date,total]=series.at(-1),prev=series.at(-2)[1],cost=data.reduce((a,x)=>a+x.q*x.c,0)
+ $('source').textContent=(sample?'Synthetic demo':'Yahoo Finance · Daily bars · May be delayed')+'  /  '+date
+ $('status').textContent=sample?'Illustrative data only. Edit holdings to analyse your stocks.':(Date.now()-Date.parse(date)>4*86400000?'Older prices. Verify dates before use. ':'')+'Latest shared date shown. Auto-refresh every 15 minutes while open.'
+ $('stats').innerHTML=[['Market value',total,'Cost '+money(cost)],['Unrealised gain / loss',total-cost,pct(total/cost-1)],['One-session change',total-prev,pct(total/prev-1)]].map(([label,n,detail],i)=>'<article><small>'+label+'</small><b class="'+(i?tone(n):'')+'">'+money(n)+'</b><small>'+detail+'</small></article>').join('')
+ const score=anomaly(series.map(x=>x[1]))
+ $('score').textContent=score===null?'—':score+' / 100'
+ $('meter').style.width=(score||0)+'%'
+ $('note').textContent=score===null?'At least 66 shared sessions are needed.':'The latest return and five-session volatility look more unusual than '+score+'% of historical observations by nearest-neighbour distance. This is not a forecast.'
+ const sorted=data.map(x=>({...x,v:x.q*x.p[date]})).sort((a,b)=>b.v-a.v)
+ $('weight').textContent='Largest position · '+sorted[0].s+' · '+pct(sorted[0].v/total)
+ $('rows').innerHTML=sorted.map(({s,q,c,p,v})=>'<tr><td><b>'+s+'</b></td><td>'+q+'</td><td>'+money(c)+'</td><td>'+money(p[date])+'</td><td>'+money(v)+'</td><td class="'+tone(v-q*c)+'">'+money(v-q*c)+'</td><td>'+pct(v/total)+'</td></tr>').join('')
+ draw()
+ $('results').hidden=false
+}
+const example='INFY.NS,40,1450\nRELIANCE.NS,55,1300\nITC.NS,100,430\nSBIN.NS,60,720'
+function demo(){
+ portfolio=null
+ let seed=42
+ const rand=()=>((seed=seed*16807%2147483647)/2147483647)
+ const data=parse(example).map(x=>({...x,p:{},last:x.c}))
+ for(let i=364;i>=0;i--){
+  const d=new Date(Date.UTC(2025,11,31-i))
+  if([0,6].includes(d.getUTCDay()))continue
+  const market=(rand()-.47)*.024
+  for(const x of data)x.p[d.toISOString().slice(0,10)]=x.last*=1+market+(rand()-.5)*.032
+ }
+ render(data,true)
+ $('refresh').disabled=true
+}
+async function update(){
+ if(!portfolio||busy)return
+ busy=true
+ for(const id of ['demo','edit','refresh'])$(id).disabled=true
+ $('status').textContent='Fetching daily prices…'
+ try{
+  const data=[]
+  for(const x of portfolio){
+   const res=await fetch('/prices/'+encodeURIComponent(x.s))
+   if(!res.ok)throw Error('Could not load '+x.s+'. Check the ticker or retry later.')
+   data.push({...x,p:await res.json()})
+  }
+  render(data,false)
+ }catch(e){$('results').hidden=true;$('source').textContent='Prices unavailable';$('status').textContent=e.message}
+ finally{busy=false;for(const id of ['demo','edit','refresh'])$(id).disabled=false}
+}
+$('edit').onclick=()=>{
+ $('input').value=portfolio?portfolio.map(x=>[x.s,x.q,x.c].join(',')).join('\n'):example
+ $('err').textContent=''
+ $('file').value=''
+ $('editor').showModal()
+}
+$('file').onchange=async e=>{if(e.target.files[0])$('input').value=await e.target.files[0].text()}
+$('cancel').onclick=()=>$('editor').close()
+$('apply').onclick=()=>{
+ try{
+  const next=parse($('input').value)
+  if(location.hostname!=='127.0.0.1')throw Error('Run python3 server.py and use the local page for market prices.')
+  portfolio=next
+  $('editor').close()
+  $('results').hidden=true
+  $('source').textContent='Updating portfolio'
+  update()
+ }catch(e){$('err').textContent=e.message}
+}
+$('demo').onclick=demo
+$('refresh').onclick=update
+$('period').onchange=draw
+setInterval(update,900000)
+demo()
+</script></html>

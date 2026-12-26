@@ -1,0 +1,7 @@
+__pycache__/
+.env*
+*.csv
+!example.csv
+.DS_Store
+*.log
+.venv/
